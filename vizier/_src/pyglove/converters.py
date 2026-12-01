@@ -29,6 +29,9 @@ import pyglove as pg
 from vizier import pyvizier as vz
 from vizier._src.pyglove import constants
 
+_MAX_DECOMPRESSED_DNA_SPEC_BYTES = 64 * 1024 * 1024
+_MAX_DNA_SPEC_DECOMPRESSOR_MEMORY_BYTES = 2 * _MAX_DECOMPRESSED_DNA_SPEC_BYTES
+
 
 def _to_json_str_compressed(value: Any) -> str:
   """Serialize (maybe) symbolic object to compressed JSON value."""
@@ -230,11 +233,11 @@ def get_pyglove_metadata(trial: vz.Trial) -> dict[str, Any]:
   # transfer learning.
   for key, value in trial.metadata.items():
     if key in constants.TRIAL_METADATA_KEYS:
-      metadata[key] = pg.from_json_str(value)
+      metadata[key] = pg.from_json_str(value, trusted=False)
 
   for key, value in trial.metadata.ns(constants.METADATA_NAMESPACE).items():
     if key not in constants.TRIAL_METADATA_KEYS and value is not None:
-      metadata[key] = pg.from_json_str(value)
+      metadata[key] = pg.from_json_str(value, trusted=False)
   return metadata
 
 
@@ -244,7 +247,7 @@ def get_pyglove_study_metadata(problem: vz.ProblemStatement) -> pg.Dict:
   pg_metadata = problem.metadata.ns(constants.METADATA_NAMESPACE)
   for key, value in pg_metadata.items():
     if key not in constants.STUDY_METADATA_KEYS and value is not None:
-      metadata[key] = pg.from_json_str(value)
+      metadata[key] = pg.from_json_str(value, trusted=False)
   return metadata
 
 
@@ -325,7 +328,9 @@ class VizierConverter:
         and pg.from_json_str(
             problem.metadata.ns(constants.METADATA_NAMESPACE).get(
                 constants.STUDY_METADATA_KEY_USES_EXTERNAL_DNA_SPEC, 'true'
-            )
+            ),
+            trusted=False,
+            allowed_types=(),
         )
     )
     return cls(dna_spec, problem, uses_external_dna_spec)
@@ -412,7 +417,9 @@ class VizierConverter:
     custom_decisions_str = trial.metadata.ns(constants.METADATA_NAMESPACE).get(
         constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS, None)
     if custom_decisions_str is not None:
-      custom_decisions = pg.from_json_str(custom_decisions_str)
+      custom_decisions = pg.from_json_str(
+          custom_decisions_str, trusted=False, allowed_types=()
+      )
       assert isinstance(custom_decisions, dict)
       decision_dict.update(custom_decisions)
 
@@ -434,7 +441,7 @@ class VizierConverter:
 
     if dna_metadata is not None:
       dna.rebind(
-          metadata=pg.from_json_str(dna_metadata),
+          metadata=pg.from_json_str(dna_metadata, trusted=False),
           skip_notification=True,
           raise_on_no_change=False,
       )
@@ -581,8 +588,45 @@ class VizierConverter:
     return 'PENDING' if status == vz.TrialStatus.ACTIVE else status.name
 
 
+def _decompress_dna_spec(json_str_compressed: str) -> bytes:
+  """Decompresses a base64-encoded LZMA DNASpec payload with a size limit.
+
+  Args:
+    json_str_compressed: Base64-encoded, LZMA-compressed JSON string.
+
+  Returns:
+    The decompressed JSON bytes.
+
+  Raises:
+    ValueError: If the payload is malformed or exceeds the size limit.
+  """
+  decompressor = lzma.LZMADecompressor(
+      memlimit=_MAX_DNA_SPEC_DECOMPRESSOR_MEMORY_BYTES
+  )
+  try:
+    decompressed = decompressor.decompress(
+        base64.b64decode(json_str_compressed),
+        max_length=_MAX_DECOMPRESSED_DNA_SPEC_BYTES,
+    )
+  except lzma.LZMAError as e:
+    raise ValueError(
+        'Compressed DNA spec exceeds size limit or is malformed.'
+    ) from e
+  if not decompressor.eof or decompressor.unused_data:
+    raise ValueError('Compressed DNA spec exceeds size limit or is malformed.')
+  return decompressed
+
+
 def restore_dna_spec(json_str_compressed: str) -> pg.DNASpec:
   """Restores DNASpec from compressed JSON str."""
-  return pg.from_json(
-      json.loads(lzma.decompress(base64.b64decode(json_str_compressed)))
+  dna_spec = pg.from_json(
+      json.loads(_decompress_dna_spec(json_str_compressed)),
+      trusted=False,
+      allowed_types=(pg.Object,),
   )
+  if not isinstance(dna_spec, pg.DNASpec):
+    raise TypeError(
+        f'Expected pg.DNASpec, got {type(dna_spec).__name__} under '
+        'trusted=False.'
+    )
+  return dna_spec

@@ -16,7 +16,11 @@ from __future__ import annotations
 
 """Tests for converters."""
 
+import base64
 import datetime
+import json
+import lzma
+from unittest import mock
 import pyglove as pg
 from vizier import pyvizier as vz
 from vizier._src.pyglove import constants
@@ -347,6 +351,211 @@ class MakeParameterConfigTest(absltest.TestCase):
     _add_children('[=2/3][1]')
     self.assertEqual(
         expected, actual, msg=f'expected={expected}, actual={actual}')
+
+
+_OPAQUE_PICKLE_JSON = {
+    '_type': 'pyglove.core.utils.json_conversion._OpaqueObject',
+    'value': 'gASVBwAAAAAAAACMBGFhYWGULg==',
+}
+
+
+def _compress_json(payload) -> str:
+  return base64.b64encode(
+      lzma.compress(json.dumps(payload).encode('utf-8'))
+  ).decode('ascii')
+
+
+class _Hint(pg.Object):
+  sample_size: int
+
+
+class RestoreDnaSpecTest(parameterized.TestCase):
+  """Tests for restoring DNASpec from untrusted compressed JSON."""
+
+  def test_round_trips_dna_spec(self):
+    dna_spec = pg.dna_spec(pg.Dict(x=pg.oneof([1, 2]), y=pg.floatv(0.1, 0.5)))
+    restored = converters.restore_dna_spec(_compress_json(pg.to_json(dna_spec)))
+    self.assertTrue(pg.eq(restored, dna_spec))
+
+  def test_round_trips_dna_spec_with_symbolic_hints(self):
+    dna_spec = pg.dna_spec(pg.oneof([1, 2], hints=_Hint(sample_size=2)))
+    restored = converters.restore_dna_spec(_compress_json(pg.to_json(dna_spec)))
+    self.assertTrue(pg.eq(restored, dna_spec))
+
+  def test_rejects_non_dna_spec_root(self):
+    with self.assertRaises(TypeError):
+      converters.restore_dna_spec(
+          _compress_json(pg.to_json(pg.geno.Random(seed=1)))
+      )
+
+  def test_rejects_plain_json_root(self):
+    with self.assertRaisesRegex(TypeError, 'Expected pg.DNASpec'):
+      converters.restore_dna_spec(_compress_json({'a': 1}))
+
+  def test_rejects_opaque_pickle_in_hints(self):
+    payload = pg.to_json(pg.dna_spec(pg.oneof([1, 2])))
+    payload['hints'] = _OPAQUE_PICKLE_JSON
+    with self.assertRaises(TypeError):
+      converters.restore_dna_spec(_compress_json(payload))
+
+  @parameterized.parameters(
+      (_OPAQUE_PICKLE_JSON,), (pg.to_json(pg.geno.Random(seed=1)),)
+  )
+  def test_rejects_disallowed_shared_object(self, shared_object):
+    payload = {
+        '__context__': {'shared_objects': [shared_object]},
+        '__root__': pg.to_json(pg.dna_spec(pg.oneof([1, 2]))),
+    }
+    with self.assertRaises(TypeError):
+      converters.restore_dna_spec(_compress_json(payload))
+
+  def test_rejects_shared_dna_spec_reference(self):
+    payload = {
+        '__context__': {
+            'shared_objects': [pg.to_json(pg.dna_spec(pg.oneof([1, 2])))]
+        },
+        '__root__': {'__ref__': 0},
+    }
+    with self.assertRaisesRegex(TypeError, 'Shared object references'):
+      converters.restore_dna_spec(_compress_json(payload))
+
+  def test_rejects_nested_shared_references(self):
+    depth = 4
+    shared_objects = [[0, 0]] + [
+        [{'__ref__': i - 1}, {'__ref__': i - 1}] for i in range(1, depth)
+    ]
+    root = pg.to_json(pg.dna_spec(pg.oneof([1, 2])))
+    root['hints'] = {'__ref__': depth - 1}
+    payload = {
+        '__context__': {'shared_objects': shared_objects},
+        '__root__': root,
+    }
+    with self.assertRaisesRegex(TypeError, 'Shared object references'):
+      converters.restore_dna_spec(_compress_json(payload))
+
+  def test_rejects_decompressed_size_over_limit(self):
+    compressed = _compress_json(pg.to_json(pg.dna_spec(pg.oneof([1, 2]))))
+    with mock.patch.object(converters, '_MAX_DECOMPRESSED_DNA_SPEC_BYTES', 16):
+      with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+        converters.restore_dna_spec(compressed)
+
+  def test_rejects_decompressor_memory_over_limit(self):
+    stream = lzma.compress(
+        json.dumps(pg.to_json(pg.dna_spec(pg.oneof([1, 2])))).encode('utf-8'),
+        format=lzma.FORMAT_XZ,
+        filters=[{'id': lzma.FILTER_LZMA2, 'dict_size': 1 << 28}],
+    )
+    with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+      converters.restore_dna_spec(base64.b64encode(stream).decode('ascii'))
+
+  def test_rejects_trailing_data(self):
+    stream = lzma.compress(
+        json.dumps(pg.to_json(pg.dna_spec(pg.oneof([1, 2])))).encode('utf-8')
+    )
+    with self.assertRaisesRegex(ValueError, 'malformed'):
+      converters.restore_dna_spec(
+          base64.b64encode(stream + stream).decode('ascii')
+      )
+
+
+class UntrustedMetadataTest(absltest.TestCase):
+  """Tests for restoring untrusted PyGlove metadata."""
+
+  def test_dna_metadata_keeps_nested_dna(self):
+    trial = vz.Trial()
+    dna_metadata = {'parent': pg.DNA([0, 1])}
+    trial.metadata[constants.TRIAL_METADATA_KEY_DNA_METADATA] = pg.to_json_str(
+        dna_metadata
+    )
+    self.assertEqual(
+        converters.get_pyglove_metadata(trial),
+        {constants.TRIAL_METADATA_KEY_DNA_METADATA: dna_metadata},
+    )
+
+  def test_dna_metadata_rejects_opaque_pickle(self):
+    trial = vz.Trial()
+    trial.metadata[constants.TRIAL_METADATA_KEY_DNA_METADATA] = json.dumps(
+        _OPAQUE_PICKLE_JSON
+    )
+    with self.assertRaises(TypeError):
+      converters.get_pyglove_metadata(trial)
+
+  def test_custom_trial_metadata_keeps_symbolic_values(self):
+    trial = vz.Trial()
+    algorithm = pg.geno.Random(seed=1)
+    trial.metadata.ns(constants.METADATA_NAMESPACE)['algorithm'] = (
+        pg.to_json_str(algorithm)
+    )
+    self.assertEqual(
+        converters.get_pyglove_metadata(trial), {'algorithm': algorithm}
+    )
+
+  def test_custom_trial_metadata_rejects_opaque_pickle(self):
+    trial = vz.Trial()
+    trial.metadata.ns(constants.METADATA_NAMESPACE)['foo'] = json.dumps(
+        _OPAQUE_PICKLE_JSON
+    )
+    with self.assertRaises(TypeError):
+      converters.get_pyglove_metadata(trial)
+
+  def test_study_metadata_keeps_symbolic_values(self):
+    problem = vz.ProblemStatement()
+    algorithm = pg.geno.Random(seed=1)
+    problem.metadata.ns(constants.METADATA_NAMESPACE)['algorithm'] = (
+        pg.to_json_str(algorithm)
+    )
+    self.assertEqual(
+        converters.get_pyglove_study_metadata(problem),
+        pg.Dict(algorithm=algorithm),
+    )
+
+  def test_study_metadata_rejects_opaque_pickle(self):
+    problem = vz.ProblemStatement()
+    problem.metadata.ns(constants.METADATA_NAMESPACE)['foo'] = json.dumps(
+        _OPAQUE_PICKLE_JSON
+    )
+    with self.assertRaises(TypeError):
+      converters.get_pyglove_study_metadata(problem)
+
+
+class ToDnaUntrustedMetadataTest(parameterized.TestCase):
+  """Tests for `VizierConverter.to_dna` with untrusted trial metadata."""
+
+  def _trial(self, metadata_key: str, metadata_value: str) -> vz.Trial:
+    trial = vz.Trial()
+    trial.parameters['x'] = 1
+    trial.metadata.ns(constants.METADATA_NAMESPACE)[
+        metadata_key
+    ] = metadata_value
+    return trial
+
+  def _converter(self) -> converters.VizierConverter:
+    return converters.VizierConverter.from_dna_spec(
+        pg.dna_spec(pg.Dict(x=pg.oneof([1, 2])))
+    )
+
+  @parameterized.parameters(
+      (
+          constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS,
+          pg.to_json_str({'a': pg.geno.Random(seed=1)}),
+      ),
+      (
+          constants.TRIAL_METADATA_KEY_DNA_METADATA,
+          json.dumps({'a': _OPAQUE_PICKLE_JSON}),
+      ),
+  )
+  def test_rejects_disallowed_payload(self, metadata_key, metadata_value):
+    with self.assertRaises(TypeError):
+      self._converter().to_dna(self._trial(metadata_key, metadata_value))
+
+  def test_keeps_nested_dna_in_dna_metadata(self):
+    trial = self._trial(
+        constants.TRIAL_METADATA_KEY_DNA_METADATA,
+        pg.to_json_str({'parent': pg.DNA(0)}),
+    )
+    self.assertEqual(
+        self._converter().to_dna(trial).metadata, {'parent': pg.DNA(0)}
+    )
 
 
 if __name__ == '__main__':
