@@ -69,6 +69,20 @@ class SizeLimitingStoppingPolicy(pg.tuning.EarlyStoppingPolicy):
     return should_stop
 
 
+_OPAQUE_PICKLE_PROBE_CALLS: list[str] = []
+
+
+def _record_opaque_pickle_probe() -> str:
+  _OPAQUE_PICKLE_PROBE_CALLS.append('executed')
+  return 'pwned'
+
+
+class _NonSymbolicPayload:
+
+  def __reduce__(self):
+    return (_record_opaque_pickle_probe, ())
+
+
 class VizierTest(absltest.TestCase):
   """Base class for Vizier-based tests."""
 
@@ -710,3 +724,17 @@ class SampleTest(VizierTest):
     result = pg.tuning.poll_result('')
     for t in result.trials:
       self.assertEqual(t.id, t.dna.metadata.proposal_id)
+
+  def test_feedback_get_metadata_rejects_opaque_pickle(self):
+    """Tests that Feedback.get_metadata rejects opaque pickle without RCE."""
+    _OPAQUE_PICKLE_PROBE_CALLS.clear()
+    self._backend_class.use_study_prefix('reject_opaque_metadata')
+    sample = pg.sample(pg.oneof([1, 2, 3]), pg.geno.Random(seed=1))
+    x, f = next(sample)
+    f.set_metadata('opaque', _NonSymbolicPayload(), per_trial=False)
+    with self.assertRaisesRegex(
+        ValueError, 'Disallowed or unregistered PyGlove _type'
+    ):
+      f.get_metadata('opaque', per_trial=False)
+    self.assertEmpty(_OPAQUE_PICKLE_PROBE_CALLS)
+    f(x)

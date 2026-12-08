@@ -17,11 +17,13 @@ from __future__ import annotations
 """PyVizier module. See VizierConverter class."""
 
 import base64
+import contextlib
 import datetime
+import inspect
 import json
 import lzma
 import numbers
-from typing import Any, Dict, List, Optional, Sequence, Literal
+from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence
 
 from absl import logging
 import attr
@@ -221,6 +223,171 @@ def get_scale_type(scale: Optional[str]) -> Optional[vz.ScaleType]:
     raise ValueError(f'Unsupported scale type: {scale!r}')
 
 
+_TYPE_NAME_KEY = getattr(pg.JSONConvertible, 'TYPE_NAME_KEY', '_type')
+_CONTEXT_KEY = getattr(pg.JSONConvertible, 'CONTEXT_KEY', '__context__')
+_ROOT_VALUE_KEY = getattr(pg.JSONConvertible, 'ROOT_VALUE_KEY', '__root__')
+_REF_KEY = getattr(pg.JSONConvertible, 'REF_KEY', '__ref__')
+_DISALLOWED_TYPE_MARKERS = frozenset({'type', 'function', 'method'})
+_DISALLOWED_SYMBOLIC_TYPES: tuple[type[Any], ...] = tuple(
+    t
+    for t in (
+        pg.typing.ValueSpec,
+        getattr(pg.symbolic, 'UnknownSymbol', None),
+        getattr(pg.symbolic, 'UnknownType', None),
+        getattr(pg.symbolic, 'UnknownFunction', None),
+        getattr(pg.symbolic, 'UnknownMethod', None),
+        getattr(pg.symbolic, 'UnknownTypedObject', None),
+    )
+    if t is not None
+)
+_PG_FROM_JSON_SUPPORTS_TRUSTED = (
+    'trusted' in inspect.signature(pg.from_json).parameters
+)
+
+
+def _decode_int_keys(value: Any) -> Any:
+  """Decodes PyGlove 'n_:' integer dictionary keys after json.loads."""
+  if isinstance(value, dict):
+    return {
+        (
+            int(k[3:]) if isinstance(k, str) and k.startswith('n_:') else k
+        ): _decode_int_keys(v)
+        for k, v in value.items()
+    }
+  if isinstance(value, list):
+    return [_decode_int_keys(v) for v in value]
+  return value
+
+
+def _validate_json_tree(
+    root: Any,
+    allowed_types: tuple[type[Any], ...],
+    *,
+    allow_symbolic_hints: bool = False,
+) -> None:
+  """Validates all `_type` entries in a decoded JSON tree before revival."""
+  # When a DNASpec uses shared symbolic hints, PyGlove hoists the shared object
+  # into top-level __context__.shared_objects while keeping the DNASpec at
+  # __root__. Only relax shared_objects to pg.Symbolic when __root__ is itself
+  # a typed dict (validated against `allowed_types`) rather than a __ref__.
+  relax_shared_objects = (
+      allow_symbolic_hints
+      and isinstance(root, dict)
+      and _CONTEXT_KEY in root
+      and isinstance(root.get(_ROOT_VALUE_KEY), dict)
+      and _TYPE_NAME_KEY in root[_ROOT_VALUE_KEY]
+      and _REF_KEY not in root[_ROOT_VALUE_KEY]
+  )
+  stack: list[tuple[Any, tuple[type[Any], ...], bool]] = [
+      (root, allowed_types, False)
+  ]
+  while stack:
+    node, current_allowed, in_context = stack.pop()
+    if isinstance(node, dict):
+      node_is_dnaspec = False
+      if _TYPE_NAME_KEY in node:
+        type_name = node[_TYPE_NAME_KEY]
+        if not isinstance(type_name, str):
+          raise ValueError(
+              f'Invalid PyGlove _type {type_name!r}; expected a string.'
+          )
+        if not current_allowed:
+          raise ValueError(
+              f'PyGlove _type revival ({type_name!r}) is not allowed in '
+              'this metadata field.'
+          )
+        if type_name in _DISALLOWED_TYPE_MARKERS:
+          raise ValueError(
+              f'Disallowed callable/type symbol {type_name!r} in untrusted '
+              'metadata.'
+          )
+        cls = pg.JSONConvertible.class_from_typename(type_name)
+        if (
+            cls is None
+            or not issubclass(cls, current_allowed)
+            or issubclass(cls, _DISALLOWED_SYMBOLIC_TYPES)
+        ):
+          raise ValueError(
+              f'Disallowed or unregistered PyGlove _type {type_name!r} in '
+              'untrusted metadata.'
+          )
+        node_is_dnaspec = (
+            issubclass(cls, pg.geno.DNASpec) and _REF_KEY not in node
+        )
+      for k, v in node.items():
+        if allow_symbolic_hints and node_is_dnaspec and k == 'hints':
+          stack.append((v, (pg.Symbolic,), False))
+        elif relax_shared_objects and node is root and k == _CONTEXT_KEY:
+          stack.append((v, current_allowed, True))
+        elif relax_shared_objects and in_context and k == 'shared_objects':
+          stack.append((v, (pg.Symbolic,), False))
+        else:
+          stack.append((v, current_allowed, False))
+    elif isinstance(node, list):
+      for v in node:
+        stack.append((v, current_allowed, False))
+
+
+@contextlib.contextmanager
+def _hardened_pyglove_deserialization_scope() -> Iterator[None]:
+  """Disables opaque pickle and functor auto-call during deserialization."""
+  with contextlib.ExitStack() as exit_stack:
+    exit_stack.enter_context(pg.auto_call_functors(False))
+    json_conversion = getattr(pg.utils, 'json_conversion', None)
+    enable_opaque_pickle = getattr(
+        json_conversion, 'enable_opaque_pickle', None
+    )
+    if enable_opaque_pickle is not None:
+      exit_stack.enter_context(enable_opaque_pickle(False))
+    yield
+
+
+def _safe_from_json_value(
+    decoded: Any,
+    *,
+    allowed_types: tuple[type[Any], ...],
+    allow_symbolic_hints: bool = False,
+) -> Any:
+  """Validates and deserializes a parsed JSON value safely via PyGlove."""
+  _validate_json_tree(
+      decoded,
+      allowed_types=allowed_types,
+      allow_symbolic_hints=allow_symbolic_hints,
+  )
+  kwargs: dict[str, Any] = {'auto_import': False}
+  if _PG_FROM_JSON_SUPPORTS_TRUSTED:
+    kwargs['trusted'] = False
+  with _hardened_pyglove_deserialization_scope():
+    return pg.from_json(decoded, **kwargs)
+
+
+def safe_from_json_str(
+    json_str: str,
+    *,
+    allow_symbolic: bool = False,
+) -> Any:
+  """Safely deserializes a JSON string stored in Vizier metadata.
+
+  Args:
+    json_str: JSON-encoded metadata string.
+    allow_symbolic: If False, rejects all `_type` object revival (allowing only
+      JSON primitives, lists, tuples, and dicts / `pg.Dict`). If True, permits
+      only already-registered `pg.Symbolic` subclasses (excluding `ValueSpec`
+      and `UnknownSymbol`) while blocking `_OpaqueObject` pickle,
+      `function`/`method`/`type` gadgets, and `auto_import`. Note that under
+      `allow_symbolic=True`, registered `pg.Symbolic` types already imported in
+      the process (such as `@pg.symbolize` classes) can still be instantiated,
+      though `pg.auto_call_functors(False)` prevents functor auto-invocation
+      during deserialization.
+
+  Returns:
+    The deserialized value.
+  """
+  decoded = _decode_int_keys(json.loads(json_str))
+  allowed_types = (pg.Symbolic,) if allow_symbolic else ()
+  return _safe_from_json_value(decoded, allowed_types=allowed_types)
+
+
 def get_pyglove_metadata(trial: vz.Trial) -> dict[str, Any]:
   """Extracts only the pyglove-related metadata into a simple dict."""
   metadata = dict()
@@ -230,11 +397,12 @@ def get_pyglove_metadata(trial: vz.Trial) -> dict[str, Any]:
   # transfer learning.
   for key, value in trial.metadata.items():
     if key in constants.TRIAL_METADATA_KEYS:
-      metadata[key] = pg.from_json_str(value)
+      allow_symbolic = key == constants.TRIAL_METADATA_KEY_DNA_METADATA
+      metadata[key] = safe_from_json_str(value, allow_symbolic=allow_symbolic)
 
   for key, value in trial.metadata.ns(constants.METADATA_NAMESPACE).items():
     if key not in constants.TRIAL_METADATA_KEYS and value is not None:
-      metadata[key] = pg.from_json_str(value)
+      metadata[key] = safe_from_json_str(value, allow_symbolic=True)
   return metadata
 
 
@@ -244,7 +412,7 @@ def get_pyglove_study_metadata(problem: vz.ProblemStatement) -> pg.Dict:
   pg_metadata = problem.metadata.ns(constants.METADATA_NAMESPACE)
   for key, value in pg_metadata.items():
     if key not in constants.STUDY_METADATA_KEYS and value is not None:
-      metadata[key] = pg.from_json_str(value)
+      metadata[key] = safe_from_json_str(value, allow_symbolic=True)
   return metadata
 
 
@@ -320,12 +488,12 @@ class VizierConverter:
       logging.warning('All goals must be OBJECTIVE. Offending metrics: %s',
                       bad_metrics)
 
-    uses_external_dna_spec = (
-        json_str_compressed is not None
-        and pg.from_json_str(
+    uses_external_dna_spec = json_str_compressed is not None and bool(
+        safe_from_json_str(
             problem.metadata.ns(constants.METADATA_NAMESPACE).get(
                 constants.STUDY_METADATA_KEY_USES_EXTERNAL_DNA_SPEC, 'true'
-            )
+            ),
+            allow_symbolic=False,
         )
     )
     return cls(dna_spec, problem, uses_external_dna_spec)
@@ -412,8 +580,14 @@ class VizierConverter:
     custom_decisions_str = trial.metadata.ns(constants.METADATA_NAMESPACE).get(
         constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS, None)
     if custom_decisions_str is not None:
-      custom_decisions = pg.from_json_str(custom_decisions_str)
-      assert isinstance(custom_decisions, dict)
+      custom_decisions = safe_from_json_str(
+          custom_decisions_str, allow_symbolic=False
+      )
+      if not isinstance(custom_decisions, dict):
+        raise ValueError(
+            'CUSTOM_TYPE_DECISIONS must deserialize to a dict, got '
+            f'{type(custom_decisions)!r}.'
+        )
       decision_dict.update(custom_decisions)
 
     dna = pg.DNA.from_dict(
@@ -433,8 +607,16 @@ class VizierConverter:
       )
 
     if dna_metadata is not None:
+      deserialized_dna_metadata = safe_from_json_str(
+          dna_metadata, allow_symbolic=True
+      )
+      if not isinstance(deserialized_dna_metadata, dict):
+        raise ValueError(
+            'DNA_METADATA must deserialize to a dict, got '
+            f'{type(deserialized_dna_metadata)!r}.'
+        )
       dna.rebind(
-          metadata=pg.from_json_str(dna_metadata),
+          metadata=deserialized_dna_metadata,
           skip_notification=True,
           raise_on_no_change=False,
       )
@@ -583,6 +765,14 @@ class VizierConverter:
 
 def restore_dna_spec(json_str_compressed: str) -> pg.DNASpec:
   """Restores DNASpec from compressed JSON str."""
-  return pg.from_json(
-      json.loads(lzma.decompress(base64.b64decode(json_str_compressed)))
+  decoded = json.loads(lzma.decompress(base64.b64decode(json_str_compressed)))
+  result = _safe_from_json_value(
+      decoded,
+      allowed_types=(pg.geno.DNASpec,),
+      allow_symbolic_hints=True,
   )
+  if not isinstance(result, pg.geno.DNASpec):
+    raise ValueError(
+        f'TUNER_DNA_SPEC must deserialize to pg.DNASpec, got {type(result)!r}.'
+    )
+  return result

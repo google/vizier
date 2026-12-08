@@ -16,13 +16,72 @@ from __future__ import annotations
 
 """Tests for converters."""
 
+import base64
 import datetime
+import json
+import lzma
+import marshal
+import pickle
+
 import pyglove as pg
 from vizier import pyvizier as vz
 from vizier._src.pyglove import constants
 from vizier._src.pyglove import converters
+
 from absl.testing import absltest
 from absl.testing import parameterized
+
+
+_PICKLE_PROBE_CALLS: list[str] = []
+_FUNCTOR_PROBE_CALLS: list[str] = []
+
+
+def _record_pickle_probe() -> str:
+  _PICKLE_PROBE_CALLS.append('executed')
+  return 'pwned'
+
+
+class _PickleGadget:
+
+  def __reduce__(self):
+    return (_record_pickle_probe, ())
+
+
+@pg.members([('x', pg.typing.Int(default=1))])
+class _RegisteredSymbolicConfig(pg.Object):
+  pass
+
+
+@pg.functor([('x', pg.typing.Int(default=1), 'Test value.')])
+def _registered_probe_functor(x: int = 1) -> int:
+  _FUNCTOR_PROBE_CALLS.append(f'called:{x}')
+  return x
+
+
+def _opaque_pickle_json_dict() -> dict[str, str]:
+  encoded = base64.encodebytes(pickle.dumps(_PickleGadget())).decode('utf-8')
+  return {
+      '_type': 'pyglove.core.utils.json_conversion._OpaqueObject',
+      'value': encoded,
+  }
+
+
+def _marshal_function_json_dict() -> dict[str, object]:
+  code_b64 = base64.encodebytes(
+      marshal.dumps((lambda: 'MANTIS').__code__)
+  ).decode('utf-8')
+  return {
+      '_type': 'function',
+      'name': 'x.<lambda>',
+      'code': code_b64,
+      'defaults': None,
+  }
+
+
+def _compress_json_dict(payload: object) -> str:
+  return base64.b64encode(
+      lzma.compress(json.dumps(payload).encode('utf-8'))
+  ).decode('ascii')
 
 
 class VizierCreatedSearchSpaceTest(parameterized.TestCase):
@@ -347,6 +406,414 @@ class MakeParameterConfigTest(absltest.TestCase):
     _add_children('[=2/3][1]')
     self.assertEqual(
         expected, actual, msg=f'expected={expected}, actual={actual}')
+
+
+class SafeDeserializationSecurityTest(parameterized.TestCase):
+  """Tests hardened deserialization of untrusted Vizier metadata."""
+
+  def setUp(self):
+    super().setUp()
+    _PICKLE_PROBE_CALLS.clear()
+    _FUNCTOR_PROBE_CALLS.clear()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='opaque_object_pickle',
+          payload_fn=_opaque_pickle_json_dict,
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='marshal_bytecode_function',
+          payload_fn=_marshal_function_json_dict,
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='named_function_symbol',
+          payload_fn=lambda: {'_type': 'function', 'name': 'os.getpid'},
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='type_symbol',
+          payload_fn=lambda: {'_type': 'type', 'name': 'os.PathLike'},
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='method_symbol',
+          payload_fn=lambda: {
+              '_type': 'method',
+              'name': 'collections.OrderedDict.fromkeys',
+          },
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='unregistered_auto_import_class',
+          payload_fn=lambda: {'_type': 'urllib.parse.ParseResult'},
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='standalone_value_spec',
+          payload_fn=lambda: {'_type': 'pyglove.typing.Int', 'default': 1},
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='value_spec_transform',
+          payload_fn=lambda: {
+              '_type': 'pyglove.typing.Int',
+              'transform': {'_type': 'function', 'name': 'os.getpid'},
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='unknown_object_proxy',
+          payload_fn=lambda: {
+              '_type': 'unknown_object',
+              'type_name': 'pyglove.core.utils.json_conversion._OpaqueObject',
+              'value': _opaque_pickle_json_dict()['value'],
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='unknown_function_proxy',
+          payload_fn=lambda: {
+              '_type': 'unknown_function',
+              'name': 'os.system',
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='unknown_method_proxy',
+          payload_fn=lambda: {
+              '_type': 'unknown_method',
+              'name': 'collections.OrderedDict.fromkeys',
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='unknown_type_proxy',
+          payload_fn=lambda: {
+              '_type': 'unknown_type',
+              'name': 'os.PathLike',
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='non_string_type_marker',
+          payload_fn=lambda: {'_type': 123},
+          expected_error_regex='Invalid PyGlove _type',
+      ),
+      dict(
+          testcase_name='shared_context_wrapped_function_gadget',
+          payload_fn=lambda: {
+              '__context__': {
+                  'shared_objects': [_marshal_function_json_dict()]
+              },
+              '__root__': {'__ref__': 0},
+          },
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='shared_context_wrapped_opaque_pickle',
+          payload_fn=lambda: {
+              '__context__': {'shared_objects': [_opaque_pickle_json_dict()]},
+              '__root__': {'__ref__': 0},
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+  )
+  def test_user_and_dna_metadata_sinks_reject_dangerous_gadgets(
+      self, payload_fn, expected_error_regex
+  ):
+    payload_str = json.dumps(payload_fn())
+    spec = pg.geno.space([pg.geno.floatv(0.0, 1.0, name='x')])
+    conv = converters.VizierConverter.from_dna_spec(spec)
+
+    trial = vz.Trial(parameters={'x': 0.5})
+    trial.metadata.ns(constants.METADATA_NAMESPACE)['user_key'] = payload_str
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      converters.get_pyglove_metadata(trial)
+
+    problem = vz.ProblemStatement()
+    problem.metadata.ns(constants.METADATA_NAMESPACE)['study_key'] = payload_str
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      converters.get_pyglove_study_metadata(problem)
+
+    trial_dna_meta = vz.Trial(parameters={'x': 0.5})
+    trial_dna_meta.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.TRIAL_METADATA_KEY_DNA_METADATA
+    ] = payload_str
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      conv.to_dna(trial_dna_meta)
+
+    trial_global = vz.Trial(parameters={'x': 0.5})
+    trial_global.metadata[constants.TRIAL_METADATA_KEY_DNA_METADATA] = (
+        payload_str
+    )
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      converters.get_pyglove_metadata(trial_global)
+
+    self.assertEmpty(_PICKLE_PROBE_CALLS)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='opaque_object_pickle',
+          payload_fn=_opaque_pickle_json_dict,
+      ),
+      dict(
+          testcase_name='marshal_bytecode_function',
+          payload_fn=_marshal_function_json_dict,
+      ),
+      dict(
+          testcase_name='registered_non_dnaspec_symbolic_object',
+          payload_fn=lambda: pg.to_json(_RegisteredSymbolicConfig(x=7)),
+      ),
+      dict(
+          testcase_name='shared_context_wrapped_gadget',
+          payload_fn=lambda: {
+              '__context__': {
+                  'shared_objects': [_marshal_function_json_dict()]
+              },
+              '__root__': {'__ref__': 0},
+          },
+      ),
+  )
+  def test_custom_type_decisions_rejects_all_type_revival(self, payload_fn):
+    payload_str = json.dumps(payload_fn())
+    spec = pg.geno.space([pg.geno.floatv(0.0, 1.0, name='x')])
+    conv = converters.VizierConverter.from_dna_spec(spec)
+
+    trial_custom = vz.Trial(parameters={'x': 0.5})
+    trial_custom.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS
+    ] = payload_str
+    with self.assertRaisesRegex(
+        ValueError, 'PyGlove _type revival .* is not allowed'
+    ):
+      conv.to_dna(trial_custom)
+
+    trial_global = vz.Trial(parameters={'x': 0.5})
+    trial_global.metadata[
+        constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS
+    ] = payload_str
+    with self.assertRaisesRegex(
+        ValueError, 'PyGlove _type revival .* is not allowed'
+    ):
+      converters.get_pyglove_metadata(trial_global)
+
+    self.assertEmpty(_PICKLE_PROBE_CALLS)
+
+  def test_to_dna_rejects_non_dict_custom_decisions_and_dna_metadata(self):
+    spec = pg.geno.space([pg.geno.floatv(0.0, 1.0, name='x')])
+    conv = converters.VizierConverter.from_dna_spec(spec)
+
+    trial_custom = vz.Trial(parameters={'x': 0.5})
+    trial_custom.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.TRIAL_METADATA_KEY_CUSTOM_TYPE_DECISIONS
+    ] = '[1, 2, 3]'
+    with self.assertRaisesRegex(
+        ValueError, 'CUSTOM_TYPE_DECISIONS must deserialize to a dict'
+    ):
+      conv.to_dna(trial_custom)
+
+    trial_dna_meta = vz.Trial(parameters={'x': 0.5})
+    trial_dna_meta.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.TRIAL_METADATA_KEY_DNA_METADATA
+    ] = '[1, 2, 3]'
+    with self.assertRaisesRegex(
+        ValueError, 'DNA_METADATA must deserialize to a dict'
+    ):
+      conv.to_dna(trial_dna_meta)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='opaque_object_pickle',
+          payload_fn=_opaque_pickle_json_dict,
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='marshal_bytecode_function',
+          payload_fn=_marshal_function_json_dict,
+          expected_error_regex='Disallowed callable/type symbol',
+      ),
+      dict(
+          testcase_name='registered_non_dnaspec_symbolic_object',
+          payload_fn=lambda: pg.to_json(_RegisteredSymbolicConfig(x=7)),
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='shared_context_non_dnaspec_root_ref',
+          payload_fn=lambda: {
+              '__context__': {
+                  'shared_objects': [pg.to_json(_RegisteredSymbolicConfig(x=7))]
+              },
+              '__root__': {'__ref__': 0},
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='shared_context_root_with_type_and_ref',
+          payload_fn=lambda: {
+              '__context__': {
+                  'shared_objects': [pg.to_json(_RegisteredSymbolicConfig(x=7))]
+              },
+              '__root__': {'_type': 'geno.Space', '__ref__': 0},
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='plain_dict_with_symbolic_hints',
+          payload_fn=lambda: {
+              'hints': pg.to_json(_RegisteredSymbolicConfig(x=7)),
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='nested_gadget_in_dnaspec_hints',
+          payload_fn=lambda: {
+              '_type': 'pyglove.generators.geno.Template',
+              'location': '',
+              'hints': _opaque_pickle_json_dict(),
+              'elements': [],
+          },
+          expected_error_regex='Disallowed or unregistered PyGlove _type',
+      ),
+      dict(
+          testcase_name='plain_non_dnaspec_json_primitive_list',
+          payload_fn=lambda: [1, 2, 3],
+          expected_error_regex='TUNER_DNA_SPEC must deserialize to pg.DNASpec',
+      ),
+  )
+  def test_restore_dna_spec_and_from_problem_reject_disallowed_payloads(
+      self, payload_fn, expected_error_regex
+  ):
+    compressed = _compress_json_dict(payload_fn())
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      converters.restore_dna_spec(compressed)
+
+    problem = vz.ProblemStatement()
+    problem.metric_information.append(
+        vz.MetricInformation('reward', goal=vz.ObjectiveMetricGoal.MAXIMIZE)
+    )
+    problem.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.STUDY_METADATA_KEY_DNA_SPEC
+    ] = compressed
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      converters.VizierConverter.from_problem(problem)
+
+    self.assertEmpty(_PICKLE_PROBE_CALLS)
+
+  def test_uses_external_dna_spec_rejects_type_revival(self):
+    spec = pg.geno.space([pg.geno.floatv(0.0, 1.0, name='x')])
+    conv = converters.VizierConverter.from_dna_spec(spec)
+    problem = conv.problem
+    problem.metadata.ns(constants.METADATA_NAMESPACE)[
+        constants.STUDY_METADATA_KEY_USES_EXTERNAL_DNA_SPEC
+    ] = json.dumps(_opaque_pickle_json_dict())
+
+    with self.assertRaisesRegex(
+        ValueError, 'PyGlove _type revival .* is not allowed'
+    ):
+      converters.VizierConverter.from_problem(problem)
+    self.assertEmpty(_PICKLE_PROBE_CALLS)
+
+  def test_registered_symbolic_object_roundtrips_in_user_and_dna_metadata(self):
+    cfg = _RegisteredSymbolicConfig(x=42)
+    serialized = pg.to_json_str(cfg)
+
+    trial = vz.Trial()
+    trial.metadata.ns(constants.METADATA_NAMESPACE)['cfg'] = serialized
+    self.assertEqual(converters.get_pyglove_metadata(trial), {'cfg': cfg})
+
+    problem = vz.ProblemStatement()
+    problem.metadata.ns(constants.METADATA_NAMESPACE)['cfg'] = serialized
+    self.assertEqual(
+        converters.get_pyglove_study_metadata(problem), pg.Dict(cfg=cfg)
+    )
+
+    spec = pg.geno.space([pg.geno.floatv(0.0, 1.0, name='x')])
+    conv = converters.VizierConverter.from_dna_spec(spec)
+    dna_with_symbolic_meta = pg.DNA(
+        0.5, spec=spec, metadata={'parent': pg.DNA(0.25), 'cfg': cfg}
+    )
+    vz_trial = conv.to_trial(dna_with_symbolic_meta, fallback='raise_error')
+    restored_dna = conv.to_dna(vz_trial)
+    self.assertEqual(restored_dna.metadata.parent, pg.DNA(0.25))
+    self.assertEqual(restored_dna.metadata.cfg, cfg)
+
+  def test_auto_call_functors_disabled_during_deserialization(self):
+    functor_json = pg.to_json_str(_registered_probe_functor(x=7))
+    with pg.auto_call_functors(True):
+      restored = converters.safe_from_json_str(
+          functor_json, allow_symbolic=True
+      )
+    self.assertEmpty(_FUNCTOR_PROBE_CALLS)
+    self.assertIsInstance(restored, pg.Functor)
+    self.assertEqual(restored.x, 7)
+
+  def test_primitives_only_preserves_pg_dict_tuples_and_int_keys(self):
+    original = {'nested': (1, 'two'), 'int_map': {7: 'seven'}}
+    serialized = pg.to_json_str(original)
+    restored = converters.safe_from_json_str(serialized, allow_symbolic=False)
+    self.assertIsInstance(restored, pg.Dict)
+    self.assertEqual(restored.nested, (1, 'two'))
+    self.assertEqual(restored.int_map[7], 'seven')
+
+  def test_restore_dna_spec_roundtrips_inline_symbolic_hint(self):
+    inline_hint = _RegisteredSymbolicConfig(x=3)
+    spec = pg.geno.space([
+        pg.geno.floatv(0.0, 1.0, name='z', hints=inline_hint),
+    ])
+    compressed = converters._to_json_str_compressed(spec)
+    restored = converters.restore_dna_spec(compressed)
+    self.assertTrue(pg.eq(restored, spec))
+    self.assertEqual(restored.elements[0].hints, inline_hint)
+
+  def test_restore_dna_spec_roundtrips_shared_symbolic_hints(self):
+    if not hasattr(pg.JSONConvertible, 'CONTEXT_KEY'):
+      self.skipTest('PyGlove version does not support JSONConversionContext.')
+    shared_hint = _RegisteredSymbolicConfig(x=9)
+    spec = pg.geno.space([
+        pg.geno.floatv(0.0, 1.0, name='x', hints=pg.Ref(shared_hint)),
+        pg.geno.floatv(0.0, 1.0, name='y', hints=pg.Ref(shared_hint)),
+    ])
+    serialized_json = pg.to_json(spec)
+    self.assertIn(pg.JSONConvertible.CONTEXT_KEY, serialized_json)
+
+    compressed = converters._to_json_str_compressed(spec)
+    restored = converters.restore_dna_spec(compressed)
+    self.assertIsInstance(restored, pg.geno.Space)
+    self.assertLen(restored.elements, 2)
+    self.assertEqual(restored.elements[0].hints, shared_hint)
+    self.assertIs(restored.elements[0].hints, restored.elements[1].hints)
+
+  def test_restore_dna_spec_accepts_legacy_geno_keys_and_custom_decision_point(
+      self,
+  ):
+    legacy_spec = {
+        '_type': 'geno.Space',
+        'location': '',
+        'hints': None,
+        'elements': [
+            {
+                '_type': 'geno.Float',
+                'location': 'lr',
+                'name': 'lr',
+                'min_value': 0.0,
+                'max_value': 1.0,
+                'scale': None,
+                'hints': None,
+            },
+            {
+                '_type': 'geno.CustomDecisionPoint',
+                'location': 'prompt',
+                'name': 'prompt',
+                'hyper_type': 'custom_str',
+                'hints': 'hint_str',
+            },
+        ],
+    }
+    restored = converters.restore_dna_spec(_compress_json_dict(legacy_spec))
+    self.assertIsInstance(restored, pg.geno.Space)
+    self.assertLen(restored.elements, 2)
 
 
 if __name__ == '__main__':

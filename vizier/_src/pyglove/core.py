@@ -247,7 +247,11 @@ class Feedback(pg.tuning.Feedback):
           .metadata.abs_ns(abs_ns)
           .get(key_in_ns, None)
       )
-    return pg.from_json_str(value) if value is not None else None
+    return (
+        converters.safe_from_json_str(value, allow_symbolic=True)
+        if value is not None
+        else None
+    )
 
   def add_link(self, name: str, url: str) -> None:
     """Adds related link."""
