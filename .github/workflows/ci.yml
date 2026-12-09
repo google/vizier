@@ -19,10 +19,6 @@ jobs:
         suffix: ["core", "algorithms", "clients", "pyglove", "raytune"]  # "benchmarks" disabled b/c of Tensorflow-protobuf conflicts.
         include:
           - suffix: "clients"
-            python-version: "3.8"
-          - suffix: "clients"
-            python-version: "3.9"
-          - suffix: "clients"
             python-version: "3.10"
           - suffix: "clients"
             python-version: "3.11"

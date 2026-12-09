@@ -107,7 +107,8 @@ which installs add-ons from `requirements-X.txt`. Possible options:
 pip install google-vizier-dev[X]
 ```
 
-Check if all unit tests work by running `run_tests.sh` after a full installation. OSS Vizier requires Python 3.10+, while client-only packages require Python 3.8+.
+Check if all unit tests work by running `run_tests.sh` after a full
+installation. OSS Vizier requires Python 3.10+.
 
 ## Citing and Highlights <a name="citing_vizier"></a>
 <ins>**Citing Vizier:**</ins> Please consider citing the appropriate paper(s): [Algorithm](https://arxiv.org/abs/2408.11527), [OSS Package](https://arxiv.org/abs/2207.13676), and [Google System](https://dl.acm.org/doi/10.1145/3097983.3098043) if you found any of them useful.
