@@ -115,7 +115,7 @@ class ConvergenceCurve:
           # Sorting indices from increasing order due to sign differences.
           indices = sorted(indices)
           if len(ys) - 1 not in indices:
-            indices.append(len(ys) - 1)
+            indices.append(len(ys) - 1)  # pyrefly: ignore[bad-argument-type]
         else:
           # Use the whole curve.
           indices = range(len(ys))

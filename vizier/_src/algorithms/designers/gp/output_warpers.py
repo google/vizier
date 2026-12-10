@@ -141,11 +141,11 @@ class OutputWarperPipeline(OutputWarper):
     labels_arr = copy.deepcopy(labels_arr)
     labels_arr = _validate_labels(labels_arr)
     if (
-        np.isfinite(labels_arr).all()
+        np.isfinite(labels_arr).all()  # pyrefly: ignore[no-matching-overload]
         and len(np.unique(labels_arr).flatten()) == 1
     ):
       return np.zeros(labels_arr.shape)
-    if np.isnan(labels_arr).all():
+    if np.isnan(labels_arr).all():  # pyrefly: ignore[no-matching-overload]
       return -1 * np.ones(shape=labels_arr.shape)
     for warper in self.warpers:
       labels_arr = warper.warp(labels_arr)
@@ -170,7 +170,7 @@ class OutputWarperPipeline(OutputWarper):
     labels_arr = copy.deepcopy(labels_arr)
     labels_arr = _validate_labels(labels_arr)
     if (
-        np.isfinite(labels_arr).all()
+        np.isfinite(labels_arr).all()  # pyrefly: ignore[no-matching-overload]
         and len(np.unique(labels_arr).flatten()) == 1
     ):
       if np.unique(labels_arr).item() == 0.0:
@@ -334,7 +334,7 @@ class HalfRankComponent(OutputWarper):
     labels_arr = labels_arr.flatten()
     # Compute median, unique labels, and ranks.
     median = np.nanmedian(labels_arr)
-    is_finite = np.isfinite(labels_arr)
+    is_finite = np.isfinite(labels_arr)  # pyrefly: ignore[no-matching-overload]
     # np.unique also sorts the array.
     unique_labels, unique_idx = np.unique(
         labels_arr[is_finite], return_index=True
@@ -349,7 +349,7 @@ class HalfRankComponent(OutputWarper):
     estimated_std = self._estimate_std_of_good_half(unique_labels, median)
     # Apply transformation to points below median.
     for i, (yy, rank) in enumerate(zip(labels_arr, ranks)):
-      if np.isfinite(yy) and yy < median:
+      if np.isfinite(yy) and yy < median:  # pyrefly: ignore[no-matching-overload]
         # FYI: a lot of effort went into choosing this arbitrary
         # denominator. rankdata(method='max') and simply using
         # rank_quantile = rank / np.isfinite(labels_arr).sum() should be
@@ -372,7 +372,7 @@ class HalfRankComponent(OutputWarper):
       raise ValueError(' warp() needs to be called before unwarp() is called.')
     labels_arr = _validate_labels(labels_arr)
     labels_arr = labels_arr.flatten()
-    if np.isnan(labels_arr).any():
+    if np.isnan(labels_arr).any():  # pyrefly: ignore[no-matching-overload]
       raise ValueError('unwarp does not support nan values.')
 
     for i in range(len(labels_arr)):
@@ -398,7 +398,7 @@ class LogWarperComponent(OutputWarper):
     self._labels_min = np.nanmin(labels_arr)
     self._labels_max = np.nanmax(labels_arr)
     labels_arr = labels_arr.flatten()
-    finite_mask = np.isfinite(labels_arr)
+    finite_mask = np.isfinite(labels_arr)  # pyrefly: ignore[no-matching-overload]
 
     norm_diff = (self._labels_max - labels_arr[finite_mask]) / (
         self._labels_max - self._labels_min
@@ -464,7 +464,7 @@ class InfeasibleWarperComponent(OutputWarper):
     labels_arr = _validate_labels(labels_arr)
     labels_arr = labels_arr.flatten()
 
-    if np.isnan(labels_arr).all():
+    if np.isnan(labels_arr).all():  # pyrefly: ignore[no-matching-overload]
       # Edge case when all values are NaN.
       self._shift = np.nan
       labels_arr[:] = 0
@@ -472,7 +472,7 @@ class InfeasibleWarperComponent(OutputWarper):
 
     labels_range = np.nanmax(labels_arr) - np.nanmin(labels_arr)
     warped_bad_value = np.nanmin(labels_arr) - (0.5 * labels_range + 1)
-    num_feasible = labels_arr.size - np.isnan(labels_arr).sum()
+    num_feasible = labels_arr.size - np.isnan(labels_arr).sum()  # pyrefly: ignore[no-matching-overload]
     # With the data we have available, we can estimate the relative frequency
     # of feasible (p_feasible) and unfeasible points (p_unfeasible).
     # We use the Jeffrey's version of Laplace Smoothing: see
@@ -486,8 +486,8 @@ class InfeasibleWarperComponent(OutputWarper):
     self._shift = -np.nanmean(labels_arr) * p_feasible - warped_bad_value * (
         1 - p_feasible
     )
-    labels_arr[np.isnan(labels_arr)] = warped_bad_value
-    labels_arr[~np.isnan(labels_arr)] += self._shift
+    labels_arr[np.isnan(labels_arr)] = warped_bad_value  # pyrefly: ignore[no-matching-overload]
+    labels_arr[~np.isnan(labels_arr)] += self._shift  # pyrefly: ignore[no-matching-overload]
     return labels_arr[:, np.newaxis]
 
   def unwarp(self, labels_arr: types.Array) -> types.Array:
@@ -509,9 +509,9 @@ class ZScoreLabels(OutputWarper):
       (num_points, 1) shaped array of standardize labels.
     """
     labels_arr = _validate_labels(labels_arr)
-    if np.isnan(labels_arr).all():
+    if np.isnan(labels_arr).all():  # pyrefly: ignore[no-matching-overload]
       raise ValueError('Labels need to have at least one non-NaN entry.')
-    labels_finite_ind = np.isfinite(labels_arr)
+    labels_finite_ind = np.isfinite(labels_arr)  # pyrefly: ignore[no-matching-overload]
     labels_arr_finite = labels_arr[labels_finite_ind]
     if np.nanstd(labels_arr_finite) == 0 or not np.isfinite(
         np.nanstd(labels_arr_finite)
@@ -552,10 +552,10 @@ class NormalizeLabels(OutputWarper):
       (num_points, 1) shaped array of normalized labels.
     """
     labels_arr = _validate_labels(labels_arr)
-    if np.isnan(labels_arr).all():
+    if np.isnan(labels_arr).all():  # pyrefly: ignore[no-matching-overload]
       raise ValueError('Labels need to have at least one non-NaN entry.')
 
-    labels_finite_ind = np.isfinite(labels_arr)
+    labels_finite_ind = np.isfinite(labels_arr)  # pyrefly: ignore[no-matching-overload]
     labels_arr_finite = labels_arr[labels_finite_ind]
 
     source_interval = (np.min(labels_arr_finite), np.max(labels_arr_finite))
@@ -651,7 +651,7 @@ class DetectOutliers(OutputWarper):
 
   def warp(self, labels_arr: types.Array) -> types.Array:
     labels_arr = _validate_labels(labels_arr)
-    labels_finite_ind = np.isfinite(labels_arr)
+    labels_finite_ind = np.isfinite(labels_arr)  # pyrefly: ignore[no-matching-overload]
     labels_arr_finite = labels_arr[labels_finite_ind]
     labels_median = np.median(labels_arr_finite)
     labels_std = np.sqrt(self._estimate_variance(labels_arr_finite))

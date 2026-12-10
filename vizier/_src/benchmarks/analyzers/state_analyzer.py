@@ -176,7 +176,7 @@ class BenchmarkStateAnalyzer:
 def summarize_element(element: PlotElement) -> np.ndarray:
   if element.plot_type == 'error-bar':
     assert element.curve is not None
-    return np.median(np.array(element.curve.ys[:, -1]))
+    return np.median(np.array(element.curve.ys[:, -1]))  # pyrefly: ignore[bad-return]
   elif element.plot_type == 'histogram':
     return np.median(element.plot_array)  # pyrefly: ignore[no-matching-overload]
   else:
