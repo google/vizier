@@ -40,6 +40,21 @@ class XlaParetoTest(absltest.TestCase):
     np.testing.assert_array_equal(frontier[sid, 1].argsort(),
                                   np.arange(len(frontier)-1, -1, -1))
 
+  def test_single_shard_and_invalid_num_shards(self):
+    ys = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.5]])
+    np.testing.assert_array_equal(
+        xla_pareto.is_frontier(ys, num_shards=1),
+        np.array([False, True, True]),
+    )
+    np.testing.assert_array_equal(
+        xla_pareto.get_frontier(ys, num_shards=1, verbose=False),
+        np.array([[1.0, 1.0], [2.0, 0.5]]),
+    )
+    with self.assertRaises(ValueError):
+      xla_pareto.is_frontier(ys, num_shards=0)
+    with self.assertRaises(ValueError):
+      xla_pareto.get_frontier(ys, num_shards=0, verbose=False)
+
   def test_get_pareto_rank(self):
     ys = np.array([[6, 6], [4, 8], [2, 6], [3, 6], [1, 8], [7, 0], [4, 4],
                    [9, 6], [5, 10], [8, 10]])
