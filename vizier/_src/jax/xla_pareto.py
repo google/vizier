@@ -83,8 +83,10 @@ def is_frontier(
   Returns:
     Boolean numpy Array of shape [B].
   """
+  if num_shards < 1:
+    raise ValueError(f"num_shards must be >= 1, got {num_shards}.")
   ys = jnp.asarray(ys)
-  idx = np.linspace(0, ys.shape[0], num_shards).astype(np.int32)
+  idx = np.linspace(0, ys.shape[0], num_shards + 1).astype(np.int32)
   idx = list(reversed(idx))
   # Initialize candidates with all points
   frontier = np.ones(ys.shape[0], dtype=np.bool_)
@@ -138,8 +140,10 @@ def get_frontier(
   Returns:
     Array of shape [B, M].
   """
+  if num_shards < 1:
+    raise ValueError(f"num_shards must be >= 1, got {num_shards}.")
   ys = jnp.asarray(ys)
-  idx = np.linspace(0, ys.shape[0], num_shards).astype(np.int32)
+  idx = np.linspace(0, ys.shape[0], num_shards + 1).astype(np.int32)
   idx = list(reversed(idx))
   # Initialize candidates with all points
   candidates = ys
