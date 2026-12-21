@@ -436,7 +436,7 @@ class HypervolumeCurveConverter(StatefulCurveConverter):
         points=all_metrics,
         origin=origin,
         num_vectors=self._num_vectors,
-        cum_hypervolume_base=xla_pareto.jax_cum_hypervolume_origin,
+        cum_hypervolume_base=xla_pareto.jax_cum_hypervolume_origin,  # pyrefly: ignore[bad-argument-type]
     )
     all_hv_curve = front.hypervolume(is_cumulative=True)
 
