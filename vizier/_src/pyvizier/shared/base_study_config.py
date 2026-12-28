@@ -283,12 +283,12 @@ class MetricsConfig(Collection[MetricInformation]):
     return MetricsConfig(m for m in self._metrics if m.type not in exclude)  # pyrefly: ignore[bad-argument-count]
 
   def append(self, metric: MetricInformation):
-    self._metrics.append(metric)
-    self._assert_names_are_unique()
+    candidate = MetricsConfig([*self._metrics, metric])
+    self._metrics = list(candidate._metrics)
 
   def extend(self, metrics: Iterable[MetricInformation]):
-    for metric in metrics:
-      self.append(metric)
+    candidate = MetricsConfig([*self._metrics, *metrics])
+    self._metrics = list(candidate._metrics)
 
   @property
   def is_single_objective(self) -> bool:
