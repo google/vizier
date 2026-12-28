@@ -110,6 +110,16 @@ class MetricsConfigTest(parameterized.TestCase):
       config.append(
           base_study_config.MetricInformation(
               name='max1', goal=base_study_config.ObjectiveMetricGoal.MAXIMIZE))  # pyrefly: ignore[unexpected-keyword]
+    # The rejected duplicate must not be retained.
+    self.assertLen(config, 1)
+    with self.assertRaises(ValueError):
+      config.extend([
+          base_study_config.MetricInformation(
+              name='max2', goal=base_study_config.ObjectiveMetricGoal.MAXIMIZE),  # pyrefly: ignore[unexpected-keyword]
+          base_study_config.MetricInformation(
+              name='max1', goal=base_study_config.ObjectiveMetricGoal.MAXIMIZE),  # pyrefly: ignore[unexpected-keyword]
+      ])
+    self.assertLen(config, 1)
 
 
 if __name__ == '__main__':
