@@ -541,7 +541,7 @@ class ModelParameterTest(absltest.TestCase):
     samples = param.init_fn(random.PRNGKey(0))
     regularization = param.regularizer(samples)
     x = np.linspace(-10.0, 10.0, 20)
-    self.assertTrue(np.isfinite(regularization))
+    self.assertTrue(np.isfinite(regularization))  # pyrefly: ignore[no-matching-overload]
     self.assertEmpty(regularization.shape)
     self.assertNotEqual(regularization, 0.)
     self.assertTrue((param.constraint.bijector(x) > 0.0).all())  # pyrefly: ignore[missing-attribute]

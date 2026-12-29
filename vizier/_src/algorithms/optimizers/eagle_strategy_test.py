@@ -391,7 +391,7 @@ class VectorizedEagleStrategyContinuousTest(parameterized.TestCase):
     )
     self.assertTrue(
         np.all(
-            np.not_equal(
+            np.not_equal(  # pyrefly: ignore[no-matching-overload]
                 new_features.continuous[1], features_batch.continuous[1]
             )
         ),
@@ -399,7 +399,7 @@ class VectorizedEagleStrategyContinuousTest(parameterized.TestCase):
     )
     self.assertTrue(
         np.all(
-            np.not_equal(
+            np.not_equal(  # pyrefly: ignore[no-matching-overload]
                 new_features.categorical[1], features_batch.categorical[1]
             )
         ),

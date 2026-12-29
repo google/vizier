@@ -54,7 +54,7 @@ class _OutputWarperTestCase(absltest.TestCase):
     labels = np.array([[1.0], [1.0], [5.0], [-1e80], [np.nan], [-np.inf]])
     labels_warped = self.warper.warp(labels)
     np.testing.assert_allclose(
-        np.isfinite(labels_warped), True, err_msg=f'warped: {labels_warped}'
+        np.isfinite(labels_warped), True, err_msg=f'warped: {labels_warped}'  # pyrefly: ignore[no-matching-overload]
     )
 
   def test_input_is_not_mutated(self):
@@ -97,7 +97,7 @@ class _OutputWarperTestCase(absltest.TestCase):
     finite_indices = np.isfinite(labels)
     labels_warped = self.warper.warp(labels)
     np.testing.assert_allclose(
-        np.isfinite(labels_warped[finite_indices]),
+        np.isfinite(labels_warped[finite_indices]),  # pyrefly: ignore[no-matching-overload]
         True,
         err_msg=f'warped: {labels_warped}',
     )
@@ -498,7 +498,7 @@ class InfeasibleWarperTest(parameterized.TestCase):
     )
 
     labels_warped_infeasible = warper_infeasible.warp(labels)
-    self.assertEqual(np.isnan(labels_warped_infeasible).sum(), 0)
+    self.assertEqual(np.isnan(labels_warped_infeasible).sum(), 0)  # pyrefly: ignore[no-matching-overload]
 
   def test_all_nans(self):
     warper_infeasible = output_warpers.InfeasibleWarperComponent()
@@ -672,7 +672,7 @@ class TrialOutputWarperTest(parameterized.TestCase):
     # Features and labels should only have 2 rows (t1 and t4).
     self.assertEqual(model_data.features.continuous.unpad().shape[0], 2)
     self.assertEqual(model_data.labels.unpad().shape[0], 2)
-    self.assertTrue(np.all(np.isfinite(model_data.labels.unpad())))
+    self.assertTrue(np.all(np.isfinite(model_data.labels.unpad())))  # pyrefly: ignore[no-matching-overload]
 
   def test_zero_mean_property_with_dropped_nans(self):
     t1 = self._trial(1.0, 10.0)
@@ -704,7 +704,7 @@ class TrialOutputWarperTest(parameterized.TestCase):
     # t2 is dropped, so only t1 and t3 remain (2 trials)
     self.assertEqual(model_data.features.continuous.unpad().shape[0], 2)
     self.assertEqual(model_data.labels.unpad().shape[0], 2)
-    self.assertTrue(np.all(np.isfinite(model_data.labels.unpad())))
+    self.assertTrue(np.all(np.isfinite(model_data.labels.unpad())))  # pyrefly: ignore[no-matching-overload]
     self.assertLen(multi_warper._output_warpers, 2)
     self.assertIn('y1', multi_warper._output_warpers)
     self.assertIn('y2', multi_warper._output_warpers)

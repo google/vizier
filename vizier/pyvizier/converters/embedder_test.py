@@ -126,7 +126,7 @@ class ProblemStatementTest(absltest.TestCase):
     self.assertEqual(new_space.get('f1').type, vz.ParameterType.DOUBLE)
     self.assertEqual(new_space.get('f1').bounds, (0.0, 1.0))
     mapped_trial = converter.map([trial])[0]
-    self.assertAlmostEqual(
+    self.assertAlmostEqual(  # pyrefly: ignore[no-matching-overload]
         mapped_trial.parameters['f1'].value, np.log(10.0) / np.log(100.0)
     )
     unmapped_trial = converter.unmap([mapped_trial])[0]
